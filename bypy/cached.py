@@ -12,6 +12,7 @@ import time
 import io
 import hashlib
 import binascii
+from typing import List
 
 from . import const
 from . import gvar
@@ -325,6 +326,34 @@ def slice_md5(filename):
 		m.update(buf)
 
 	return m.hexdigest()
+
+@cached
+def block_list_md5(filename, size, slice_size = const.DefaultSliceSize) -> List[str]:
+	"""
+	Get block_list of md5 for baidu pre-upload
+	Reference: https://pan.baidu.com/union/doc/3ksg0s9r7
+	"""
+	if size > slice_size:
+		block_list = []
+		pieces = const.MaxSlicePieces
+		if size <= slice_size * const.MaxSlicePieces:
+			# slice them using slice size
+			pieces = (size + slice_size - 1 ) // slice_size
+		else:
+			# no choice, but need to slice them to 'MaxSlicePieces' pieces
+			slice_size = (size + const.MaxSlicePieces - 1) // const.MaxSlicePieces
+		with io.open(filename, 'rb') as f:
+			remaining_size = size
+			for i in range(pieces):
+				chunk_size = min(slice_size, remaining_size)
+				buf = f.read(chunk_size)
+				m = hashlib.md5()
+				m.update(buf)
+				block_list.append(m.hexdigest())
+				remaining_size -= chunk_size
+		print("Block list md5 for file '{}' '{}': {}".format(filename, len(block_list), block_list))
+		return block_list
+	return [md5(filename)]
 
 @cached
 def crc32(filename, slice = const.OneM):

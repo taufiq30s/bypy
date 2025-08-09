@@ -153,13 +153,15 @@ ServerAuthUrl = OAuthUrl + "/authorize"
 DeviceAuthUrl = OAuthUrl + "/device/code"
 TokenUrl = OAuthUrl + "/token"
 PcsDomain = 'pcs.baidu.com'
+PanDomain = 'pan.baidu.com'
 RestApiPath = '/rest/2.0/pcs/'
+RestApiXpanPath = '/rest/2.0/xpan/'
 PcsUrl = 'https://' + PcsDomain + RestApiPath
+XpanUrl = 'https://' + PanDomain + RestApiXpanPath
 CPcsUrl = 'https://c.pcs.baidu.com/rest/2.0/pcs/'
 DPcsUrl = 'https://d.pcs.baidu.com/rest/2.0/pcs/'
 
 ## Baidu PCS constants
-MinRapidUploadFileSize = 256 * OneK
 MaxSliceSize = 2 * OneG
 MaxSlicePieces = 1024
 MaxListEntries = 1000 # https://github.com/houtianze/bypy/issues/285

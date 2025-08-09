@@ -75,7 +75,7 @@ from . import printer_console
 from . import cached as cachedm
 from . import util
 from . import printer
-from .cached import (cached, stringifypickle, md5, crc32, slice_md5)
+from .cached import (block_list_md5, cached, stringifypickle, md5, crc32, slice_md5)
 from .struct import PathDictTree
 from .util import (
 	iswindows,
@@ -141,6 +141,7 @@ if Pool != None:
 		UPool = Pool
 
 pcsurl = const.PcsUrl
+xpanurl = const.XpanUrl
 cpcsurl = const.CPcsUrl
 dpcsurl = const.DPcsUrl
 
@@ -694,7 +695,8 @@ class ByPy(object):
 			self.pd("actargs: {}".format(actargs))
 			self.pd("Params: {}".format(pars))
 
-			r = self._requester.request(method, url, params = parsnew, timeout = self._timeout, verify = self._checkssl, **kwargs)
+			r = self._requester.request(method, url, params = parsnew, timeout = self._timeout, verify = 
+			self._checkssl, **kwargs)
 			self.response = r
 			sc = r.status_code
 			self.pd("Full URL: {}".format(r.url))
@@ -1497,23 +1499,26 @@ get information of the given path (dir / file) at Baidu Yun.
 
 		return result
 
-	def _combine_file(self, remotepath, ondup = 'overwrite'):
+	def _combine_file(self, remotepath, size, blocklist, ondup = 'overwrite'):
 		pars = {
-			'method' : 'createsuperfile',
+			'method' : 'create'
+		}
+		payload = {
 			'path' : remotepath,
-			'ondup' : ondup }
-		self._add_isrev_param(ondup, pars)
+			'size' : str(size),
+			'rtype' : "3" if ondup == 'overwrite' else "0",
+			'isdir': "0",
+			'block_list' : json.dumps(blocklist)
+		}
+		headers = {'User-Agent': 'pan.baidu.com'}
 
 		# always print this, so that we can use these data to combine file later
-		pr("Combining the following MD5 slices:")
-		for m in self._slice_md5s:
-			pr(m)
+		# pr("Combining the following MD5 slices:")
+		# for m in self._slice_md5s:
+		# 	pr(m)
 
-		param = { 'block_list' : self._slice_md5s }
-		return self._post(pcsurl + 'file',
-				pars, self._combine_file_act,
-				remotepath,
-				data = { 'param' : json.dumps(param) } )
+		return self._post(xpanurl + 'file',
+				pars, self._combine_file_act, headers=headers, data=payload)
 
 	def _upload_slice_act(self, r, args):
 		j = r.json()
@@ -1554,10 +1559,14 @@ get information of the given path (dir / file) at Baidu Yun.
 			pars, act, remotepath,
 			headers=headers, data=form)
 
-	def _upload_slice(self, remotepath):
+	def _upload_slice(self, remotepath, uploadid, partseq):
 		pars = {
 			'method' : 'upload',
-			'type' : 'tmpfile'}
+			'type' : 'tmpfile',
+			'path' : remotepath,
+			'uploadid': uploadid,
+			'partseq': partseq
+		}
 
 		return self._stream_upload(self._current_slice,
 				pars, self._upload_slice_act, remotepath)
@@ -1589,18 +1598,15 @@ get information of the given path (dir / file) at Baidu Yun.
 		except Exception as ex:
 			perr("Error deleting the progress for: '{}'.\n{}.".format(fullpath, formatex(ex)))
 
-	def _upload_file_slices(self, localpath, remotepath, ondup = 'overwrite'):
-		pieces = const.MaxSlicePieces
-		slice = self._slice_size
-		if self._current_file_size <= self._slice_size * const.MaxSlicePieces:
-			# slice them using slice size
-			pieces = (self._current_file_size + self._slice_size - 1 ) // self._slice_size
-		else:
-			# the following comparision is done in the caller:
-			# elif self._current_file_size <= MaxSliceSize * MaxSlicePieces:
-
-			# no choice, but need to slice them to 'MaxSlicePieces' pieces
-			slice = (self._current_file_size + const.MaxSlicePieces - 1) // const.MaxSlicePieces
+	def _upload_file_slices(self, remotepath, uploadid, blocklist):
+		pieces = len(blocklist)
+		slice = self._slice_size # Temporary
+		# if self._current_file_size <= self._slice_size * const.MaxSlicePieces:
+		# 	# slice them using slice size
+		# 	pieces = (self._current_file_size + self._slice_size - 1 ) // self._slice_size
+		# else:
+		# 	# no choice, but need to slice them to 'MaxSlicePieces' pieces
+		# 	slice = (self._current_file_size + const.MaxSlicePieces - 1) // const.MaxSlicePieces
 
 		self.pd("Slice size: {}, Pieces: {}".format(slice, pieces))
 
@@ -1651,15 +1657,16 @@ get information of the given path (dir / file) at Baidu Yun.
 			f.seek(initial_offset, os.SEEK_SET)
 			while i < pieces:
 				self._current_slice = f.read(slice)
-				m = hashlib.md5()
-				m.update(self._current_slice)
-				self._current_slice_md5 = m.hexdigest()
+				# m = hashlib.md5()
+				# m.update(self._current_slice)
+				# self._current_slice_md5 = m.hexdigest()
+				self._current_slice_md5 = blocklist[i]
 				self.pd("Uploading MD5 slice: {}, #{} / {}".format(
 					self._current_slice_md5,
 					i + 1, pieces))
 				j = 0
 				while True:
-					ec = self._upload_slice(remotepath)
+					ec = self._upload_slice(remotepath, uploadid, i)
 					if ec == const.ENoError:
 						self.pd("Slice MD5 match, continuing next slice")
 						pprgr(f.tell(), self._current_file_size, start_time, initial_offset)
@@ -1683,7 +1690,7 @@ get information of the given path (dir / file) at Baidu Yun.
 		else:
 			#self.pd("Sleep 2 seconds before combining, just to be safer.")
 			#time.sleep(2)
-			ec = self._combine_file(remotepath, ondup = 'overwrite')
+			ec = self._combine_file(remotepath, self._current_file_size, blocklist, ondup = 'overwrite')
 			if ec == const.ENoError \
 				or ec == const.IESuperfileCreationFailed \
 				or ec == const.IEBlockMissInSuperFile2 \
@@ -1694,45 +1701,71 @@ get information of the given path (dir / file) at Baidu Yun.
 				self._delete_progress_entry(fullpath)
 			return ec
 
-	def _rapidupload_file_act(self, r, args):
-		if self._verify:
-			self.pd("Not strong-consistent, sleep 1 second before verification")
-			time.sleep(1)
-			return self._verify_current_file(r.json(), True)
-		else:
-			return const.ENoError
+	def _preupload_file_act(self, r, args):
+		## Return error if uploadid not found
+		response = r.json()
+		if 'uploadid' not in response:
+			perr("Preupload failed: {}".format(response))
+			return const.ERequestFailed
+		self._uploadid = response['uploadid']
+		return const.ENoError
 
-	def _rapidupload_file_post(self, rpath, size, md5str, slicemd5str, crcstr, ondup = 'overwrite'):
+	def _preupload_file_post(self, rpath, size, md5str, slicemd5str, block_list, rtype = 'overwrite'):
+		"""
+		Pre-upload is to notify the network disk that the file is going to be uploaded.
+		It will return a upload id, which is used to upload the file.
+		Reference: https://pan.baidu.com/union/document/basic#%E9%A2%84%E4%B8%8A%E4%BC%A0
+		"""
 		pars = {
-			'method' : 'rapidupload',
+			'method' : 'precreate',
+		}
+		payload = {
 			'path' : rpath,
-			'content-length' : size,
-			'content-md5' : md5str,
-			'slice-md5' : slicemd5str,
-			'content-crc32' : crcstr,
-			'ondup' : ondup }
-		self._add_isrev_param(ondup, pars)
+			'size' : size,
+			'rtype' : 3 if (rtype == 'overwrite') else 1,
+			'isdir': 0,
+			'autoinit': 1, # auto-init the file
+			'block_list' : json.dumps(block_list)
+		}
 
-		self.pd("RapidUploading Length: {} MD5: {}, Slice-MD5: {}, CRC: {}".format(
-			size, md5str, slicemd5str, crcstr))
-		return self._post(pcsurl + 'file', pars, self._rapidupload_file_act)
+		self.pd("Superfile Preupload Length: {} MD5: {}, Slice-MD5: {}, Block List MD5: {}".format(
+			size, md5str, slicemd5str, block_list))
+		return self._post(xpanurl + 'file', pars, self._preupload_file_act, data = payload, files = [])
 
-	def _get_hashes_for_rapidupload(self, lpath, setlocalfile = False):
+	def _superfile_upload_file_post(self, rpath, uploadid, partseq):
+		pars = {
+			'method' : 'upload',
+			'path' : rpath,
+			'uploadid' : uploadid,
+			'partseq' : partseq
+		}
+
+		self.pd("Superfile Uploading: {}, Upload ID: {}, Part Seq: {}".format(rpath, uploadid, partseq))
+		return self._post(dpcsurl + 'superfile2', pars, self._combine_file_act, rpath)
+
+	def _get_hashes_for_upload(self, lpath, setlocalfile = False):
 		if setlocalfile:
 			self._current_file = lpath
 			self._current_file_size = getfilesize(lpath)
 
 		self._current_file_md5 = md5(self._current_file)
 		self._current_file_slice_md5 = slice_md5(self._current_file)
-		self._current_file_crc32 = crc32(self._current_file)
+		self._current_file_block_list = block_list_md5(self._current_file, self._current_file_size)
 
-	def _rapidupload_file(self, lpath, rpath, ondup = 'overwrite', setlocalfile = False):
-		self._get_hashes_for_rapidupload(lpath, setlocalfile)
+	# def _rapidupload_file(self, lpath, rpath, ondup = 'overwrite', setlocalfile = False):
+	# 	self._get_hashes_for_rapidupload(lpath, setlocalfile)
 
+	# 	md5str = self._current_file_md5
+	# 	slicemd5str =  self._current_file_slice_md5
+	# 	crcstr = hex(self._current_file_crc32)
+	# 	return self._rapidupload_file_post(rpath, self._current_file_size, md5str, slicemd5str, crcstr, ondup)
+
+	def _preupload_file(self, lpath, rpath, rtype = 'overwrite', setlocalfile = False):
+		self._get_hashes_for_upload(lpath, setlocalfile)
 		md5str = self._current_file_md5
 		slicemd5str =  self._current_file_slice_md5
-		crcstr = hex(self._current_file_crc32)
-		return self._rapidupload_file_post(rpath, self._current_file_size, md5str, slicemd5str, crcstr, ondup)
+		block_list = self._current_file_block_list
+		return self._preupload_file_post(rpath, self._current_file_size, md5str, slicemd5str, block_list, rtype)
 
 	def _upload_one_file_act(self, r, args):
 		result = self._verify_current_file(r.json(), False)
@@ -1829,7 +1862,7 @@ get information of the given path (dir / file) at Baidu Yun.
 			self._remove_local_on_success(localpath)
 		return result
 
-	def _upload_file(self, localpath, remotepath, ondup = 'overwrite'):
+	def _upload_file(self, localpath, remotepath, rtype = 'overwrite'):
 		# TODO: this is a quick patch
 		if not self._shallinclude(localpath, remotepath, True):
 			# since we are not going to upload it, there is no error
@@ -1840,42 +1873,31 @@ get information of the given path (dir / file) at Baidu Yun.
 		self._current_file_size = getfilesize(localpath)
 
 		result = const.ENoError
-		if self._current_file_size > const.MinRapidUploadFileSize:
-			self.pd("'{}' is being RapidUploaded.".format(self._current_file))
-			result = self._rapidupload_file(localpath, remotepath, ondup)
-			if result == const.ENoError:
-				self.pv("RapidUpload: '{}' =R=> '{}' OK.".format(localpath, remotepath))
-				self._rapiduploaded = True
-			else:
-				self._rapiduploaded = False
-				if not self._rapiduploadonly:
-					self.pd("'{}' can't be RapidUploaded, now trying normal uploading.".format(
-						self._current_file))
-					# rapid upload failed, we have to upload manually
-					if self._current_file_size <= self._slice_size:
-						self.pd("'{}' is being non-slicing uploaded.".format(self._current_file))
-						# no-slicing upload
-						result = self._upload_one_file(localpath, remotepath, ondup)
-					elif self._current_file_size <= const.MaxSliceSize * const.MaxSlicePieces:
-						# slice them using slice size
-						self.pd("'{}' is being slicing uploaded.".format(self._current_file))
-						result = self._upload_file_slices(localpath, remotepath, ondup)
-					else:
-						result = const.EFileTooBig
-						perr("Error: size of file '{}' - {} is too big".format(
-							self._current_file,
-							self._current_file_size))
-				else:
-					self.pv("'{}' can't be rapidly uploaded, so it's skipped since we are in the rapid-upload-only mode.".format(localpath))
-					result = const.ESkipped
-		elif self._rapiduploadonly:
-			self.pv("'{}' is too small to be rapidly uploaded, so it's skipped since we are in the rapid-upload-only mode.".format(localpath))
-			result = const.ESkipped
-		else:
-			# very small file, must be uploaded manually and no slicing is needed
-			self.pd("'{}' is small and being non-slicing uploaded.".format(self._current_file))
-			result = self._upload_one_file(localpath, remotepath, ondup)
 
+		# Execute single file upload if file is small enough
+		if self._current_file_size <= self._slice_size:
+			self.pd("'{}' is being non-slicing uploaded.".format(self._current_file))
+			result = self._upload_one_file(localpath, remotepath, rtype)
+		# SuperFile Upload, which is a slicing upload
+		elif self._current_file_size <= const.MaxSliceSize * const.MaxSlicePieces:
+			self.pd("'{}' is being SuperFile Upload.".format(self._current_file))
+			# we need to preupload the file first, to get the upload ID
+			# and then upload the slices
+			result = self._preupload_file(localpath, remotepath, rtype)
+			print(f"preupload res: {result}")
+
+			if result != const.ERequestFailed:
+				self.pv("SuperFile Upload: '{}' =R=> '{}' OK.".format(localpath, remotepath))
+				self.pd("'{}' is being slicing uploaded.".format(self._current_file))
+				result = self._upload_file_slices(remotepath, self._uploadid, self._current_file_block_list)
+
+		else:
+			result = const.EFileTooBig
+			perr("Error: size of file '{}' - {} is too big".format(
+				self._current_file,
+				self._current_file_size))
+		
+		print(f"Last Res: {result}")
 		if result == const.ENoError:
 			self._remove_local_on_success(localpath)
 		return result
@@ -2598,7 +2620,6 @@ delete a file / dir remotely at Baidu Yun
 	def _search_act(self, r, args):
 		j = r.json()
 		self.jsonq.append(j)
-		print_pcs_list(j)
 		return const.ENoError
 
 	def search(self, keyword, remotepath = None, recursive = True):
@@ -2620,7 +2641,6 @@ search for a file using keyword at Baidu Yun
 		return self._get(pcsurl + 'file', pars, self._search_act)
 
 	def _listrecycle_act(self, r, args):
-		print_pcs_list(r.json())
 		return const.ENoError
 
 	def listrecycle(self, start = 0, limit = 1000):
